@@ -57,7 +57,7 @@ function Add-Picker([int]$y, [string]$filter, [string]$title) {
 }
 $game = Add-Picker 72 'Xbox Series oyunu (*.exe)|*.exe' 'Ayrı oyun kopyasındaki EXE dosyasını seç'
 $tables = Add-Picker 138 'BCPack tablo dosyası (*.bin)|*.bin' 'Uyumlu BCPack tablosunu seç'
-$status = Add-Label 'Her iki dosyayı seçince test başlatılabilir.' 18 224 665
+$status = Add-Label 'Shader hazırlığı için yalnızca oyun EXE dosyası gerekir.' 18 224 665
 $status.AutoEllipsis = $true
 $start = [Windows.Forms.Button]::new()
 $start.Text = 'Testi başlat'
@@ -65,13 +65,22 @@ $start.SetBounds(428, 181, 120, 34)
 $start.Enabled = $false
 $form.Controls.Add($start)
 $form.AcceptButton = $start
+$prepare = [Windows.Forms.Button]::new()
+$prepare.Text = 'Shader hazırla'
+$prepare.SetBounds(282, 181, 134, 34)
+$prepare.Enabled = $false
+$form.Controls.Add($prepare)
 $viewLogs = [Windows.Forms.Button]::new()
 $viewLogs.Text = 'Günlüğü aç'
 $viewLogs.SetBounds(560, 181, 121, 34)
 $viewLogs.Enabled = $false
 $form.Controls.Add($viewLogs)
 
-$running = @{ Process = $null; Output = $null; Errors = $null }
+$running = @{ Process = $null; Output = $null; Errors = $null; ShaderOnly = $false }
+$onSelection = {
+    $prepare.Enabled = !$running.Process -and [bool]$game.Text
+    $start.Enabled = $prepare.Enabled -and [bool]$tables.Text
+}
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 700
 $timer.Add_Tick({
@@ -80,16 +89,13 @@ $timer.Add_Tick({
     $code = $running.Process.ExitCode
     $running.Process.Dispose()
     $running.Process = $null
-    $start.Enabled = $true
+    & $onSelection
     $status.Text = if ($code -eq 0) {
-        'Test oturumu kapandı.'
+        if ($running.ShaderOnly) { 'Shader hazırlığı tamamlandı. Sonuç için günlüğü aç.' } else { 'Test oturumu kapandı.' }
     } else {
         "İşlem $code koduyla durdu. Ayrıntılar için günlüğü aç."
     }
 })
-$onSelection = {
-    $start.Enabled = !$running.Process -and [bool]$game.Text -and [bool]$tables.Text
-}
 $game.Add_TextChanged($onSelection)
 $tables.Add_TextChanged($onSelection)
 $viewLogs.Add_Click({
@@ -102,34 +108,49 @@ $viewLogs.Add_Click({
         Start-Process -FilePath 'notepad.exe' -ArgumentList ('"{0}"' -f $path)
     }
 })
-$start.Add_Click({
+$launch = {
+    param($sender, $eventArgs)
     try {
+        if ($running.Process) { return }
+        $shaderOnly = $sender -eq $prepare
         $gameFile = Get-Item -LiteralPath $game.Text
-        $tableFile = Get-Item -LiteralPath $tables.Text
-        if ($gameFile.PSIsContainer -or $gameFile.Extension -ne '.exe' -or
-            $tableFile.PSIsContainer -or $tableFile.Extension -ne '.bin') {
-            throw 'Bir EXE dosyası ve bir BIN dosyası seç.'
-        }
-        if ($tableFile.Length -ne 77982) {
-            throw "BCPack tablosu 77.982 bayt olmalı. Seçilen: $($tableFile.Length) bayt."
+        if ($gameFile.PSIsContainer -or $gameFile.Extension -ne '.exe') {
+            throw 'Ayrı oyun kopyasındaki EXE dosyasını seç.'
         }
         if (Test-Path -LiteralPath (Join-Path $gameFile.DirectoryName '.jaxe-root')) {
             throw 'Oyun EXE dosyasını kaynak deposundan ayrı bir klasörden seç.'
+        }
+        $argsText = '-NoProfile -File "{0}" -GameExe "{1}" -PrepareShaders' -f $launcher, $gameFile.FullName
+        if (!$shaderOnly) {
+            $tableFile = Get-Item -LiteralPath $tables.Text
+            if ($tableFile.PSIsContainer -or $tableFile.Extension -ne '.bin') {
+                throw 'Uyumlu BCPack BIN dosyasını seç.'
+            }
+            if ($tableFile.Length -ne 77982) {
+                throw "BCPack tablosu 77.982 bayt olmalı. Seçilen: $($tableFile.Length) bayt."
+            }
+            $argsText += ' -BcpackTables "{0}" -Execute' -f $tableFile.FullName
         }
         $runFolder = Join-Path $env:LOCALAPPDATA ('VIctory-RX6700M/test-picker-logs/' + [DateTime]::Now.ToString('yyyyMMdd-HHmmssfff'))
         New-Item -ItemType Directory -Path $runFolder -Force | Out-Null
         $running.Output = Join-Path $runFolder 'launcher.log'
         $running.Errors = Join-Path $runFolder 'errors.log'
-        $argsText = '-NoProfile -File "{0}" -GameExe "{1}" -BcpackTables "{2}" -PrepareShaders -Execute' -f $launcher, $gameFile.FullName, $tableFile.FullName
+        $running.ShaderOnly = $shaderOnly
         $running.Process = Start-Process -FilePath $PwshPath -ArgumentList $argsText -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $running.Output -RedirectStandardError $running.Errors -PassThru
-        $start.Enabled = $false
+        & $onSelection
         $viewLogs.Enabled = $true
-        $status.Text = 'Önce shader önbelleği hazırlanıyor. Sonra oyun açılacak.'
+        $status.Text = if ($shaderOnly) {
+            'Shader önbelleği hazırlanıyor.'
+        } else {
+            'Önce shader önbelleği hazırlanıyor. Sonra oyun açılacak.'
+        }
         $timer.Start()
     } catch {
         $status.Text = $_.Exception.Message
     }
-})
+}
+$start.Add_Click($launch)
+$prepare.Add_Click($launch)
 
 $form.Add_Shown({
     $form.Activate()

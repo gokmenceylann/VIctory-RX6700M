@@ -36,7 +36,7 @@ pwsh -NoProfile -File .\scripts\run-rx6700m.ps1 -GameExe 'D:\RX6700M-title-copy\
 
 Grafik dosya seçiciyi `pwsh -STA -NoProfile -File .\scripts\test-picker.ps1`
 ile açın. Seçici geçerli tabloyu doğruladıktan sonra önce shader çeviri
-önbelleğini hazırlar. Komut satırında `-PrepareShaders` tek başına yalnızca
+önbelleğini hazırlar. BCPack tablosu olmadan yalnızca EXE dosyasını seçip **Shader hazırla** düğmesini kullanabilirsiniz. Komut satırında `-PrepareShaders` tek başına yalnızca
 önbelleği hazırlar. İlk tarama uzun sürebilir.
 
 Series S kopyası için `-Console SeriesS` ekleyin. `-Diagnostics` tanılama derlemesini seçer ve DRED light ile log yazar. Başlatıcının verileri `%LOCALAPPDATA%\VIctory-RX6700M\{cache,data,logs}` altında tutulur. Bağlama aşaması da türetilmiş önbellek yazabilir. Başlatıcı alt süreç için kendi değişkenlerini ayarlar ve Windows ayarlarını değiştirmez.
