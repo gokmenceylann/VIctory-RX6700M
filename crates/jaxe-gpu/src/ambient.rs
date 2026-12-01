@@ -1,6 +1,6 @@
 //! A stand-in for the indirect light the title traces rays for.
 //!
-//! With the ray-tracing structure builder off (`crate::pipeline::builder_runs`)
+//! With the ray-tracing structure builder off
 //! the title's rays find nothing. Its program that resolves the diffuse light
 //! of its screen probes (`CS_ScreenProbes_TemporalResolve_*`) then leaves the
 //! sky's light outdoors, nothing indoors (walls are black where no lamp or
@@ -107,25 +107,10 @@ fn set() -> Set {
     *SET.get_or_init(|| parse(&std::env::var("JAXE_AMBIENT").unwrap_or_default()))
 }
 
-/// Optional cap on ray-traced indirect light (`JAXE_AMBIENT_RT=<multiple>`):
-/// keeps the ambient stand-in active alongside `JAXE_BVH_BUILDER=1`, capping
-/// blown-out RT blotches at `N` times the stand-in estimate while filling gaps.
-fn rt_cap() -> Option<f32> {
-    static CAP: OnceLock<Option<f32>> = OnceLock::new();
-    *CAP.get_or_init(|| {
-        std::env::var("JAXE_AMBIENT_RT")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0)
-    })
-}
-
-/// Whether the stand-in is on: set, and either the title's rays find nothing
-/// or `JAXE_AMBIENT_RT` keeps the stand-in active as an RT cap/fallback.
+/// Whether screen-space indirect lighting is enabled.
 pub(crate) fn on() -> bool {
-    set() != Set::Off && (!crate::pipeline::builder_runs() || rt_cap().is_some())
+    set() != Set::Off
 }
-
 /// The most the air scatters, as a multiple of the light around
 /// (`JAXE_AMBIENT_AIR=<multiple>`; unset or 0: what the title has).
 fn air() -> f32 {
@@ -640,10 +625,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[6] = views.size[0];
     words[7] = views.size[1];
     words[8] = follow(role).to_bits();
-    let most = if role == Role::Reflect {
+    let most: f32 = if role == Role::Reflect {
         reflect()
-    } else if crate::pipeline::builder_runs() {
-        rt_cap().unwrap_or(4.0)
     } else {
         4.0
     };

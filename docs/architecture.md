@@ -97,3 +97,13 @@ the lanes take, from structurisation), and accessed with a non-uniform heap
 index in one pass. `jaxe translate`
 runs every shader it finds (containers, SGD5 files) through these and
 lists what they cannot handle yet.
+
+## RX 6700M profile
+
+The existing D3D12 queue retains its resource and fence ownership. Texture
+prefetch additionally checks the selected adapter's live WDDM local headroom.
+The isolated PowerShell launcher selects the discrete mobile GPU on hybrid
+systems. The translator emits miss values for BVH intersections, and the
+runtime refuses the BVH builder before it schedules a host pipeline. Ordinary
+raster, compute and screen-space lighting continue through their existing paths.
+See [optimization decisions](optimizations.md) and [validation](validation.md).

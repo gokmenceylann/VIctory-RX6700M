@@ -542,7 +542,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
     let mut parts: Parts = vec![(Vec::new(), Vec::new(), Vec::new())];
     // The lists taken: where its one host list is (entry, place), or none
     // for a list of several parts.
-    let mut seen: Vec<(This, Option<(usize, usize)>)> = Vec::new();
+    let mut seen: Vec<(This, Option<(usize, usize)>)> = Vec::with_capacity(lists.len().min(32));
     for &this in lists {
         if this.is_null() {
             continue;
@@ -615,8 +615,9 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
 /// its next reset: what was taken, and which of them run in what order.
 #[cfg(windows)]
 pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
-    let mut taken: Vec<(This, Detached)> = Vec::new();
-    let mut order = Vec::new();
+    let reserve = lists.len().min(32);
+    let mut taken: Vec<(This, Detached)> = Vec::with_capacity(reserve);
+    let mut order = Vec::with_capacity(reserve);
     for &this in lists {
         if this.is_null() {
             continue;
@@ -1017,13 +1018,7 @@ fn buffer_copy(this: This, list: &crate::host::HostList, to: *mut u8, from: *con
     if len == 0 {
         return;
     }
-    let placed = list.place_copy(to as usize, from as usize, len);
-    // `JAXE_BVH_SIZE_COPY`: a small copy out of the builder's sizes goes
-    // behind the list.
-    let late = !placed && crate::host::HostList::late_size_copy(to as usize, from as usize, len);
-    if late {
-        list.defer_write(to, crate::queue::Written::From(from as u64), len);
-    } else if placed {
+    if list.place_copy(to as usize, from as usize, len) {
         with_state(this, |_, state| state.copied());
     } else {
         list.defer_copy(to, from, len);

@@ -2429,7 +2429,7 @@ mod tests {
         };
         let key = std::ptr::from_ref(host_heap) as usize;
         let list = host.new_list().unwrap();
-        let _ = crate::memory::ready(&list, host_heap, &[], &[], &[], crate::memory::Use::Reads, None);
+        let _ = crate::memory::ready(&list, host_heap, &[], &[], &[], crate::memory::Use::Reads);
         assert!(crate::memory::has_heap(key));
         assert_eq!(slot::<extern "system" fn(This) -> u32>(h, 0x10)(h), 0);
         assert!(!crate::memory::has_heap(key), "released with its heap");

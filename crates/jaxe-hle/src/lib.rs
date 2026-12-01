@@ -19,7 +19,6 @@ pub use jaxe_gpu::frames_begun;
 
 pub mod modules;
 #[cfg(windows)]
-pub mod rehydrate_prep;
 mod registry;
 pub mod runtime;
 

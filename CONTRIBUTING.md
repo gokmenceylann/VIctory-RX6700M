@@ -12,7 +12,8 @@ Bug reports and pull requests are welcome.
 
 ## Reporting bugs
 
-Use the bug report form. Always include the newest log from `_jaxe-logs\`
+Use the bug report form. Include a redacted excerpt from the process log or
+DRED light report (see [validation](docs/validation.md))
 and your GPU, driver, CPU and RAM.
 
 ## Pull requests

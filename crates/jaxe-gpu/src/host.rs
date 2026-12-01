@@ -797,9 +797,9 @@ fn sweep_async() -> bool {
 
 /// Wakes the background sweep thread without blocking the submitting thread.
 fn schedule_sweep_async() {
-    static WAKE: OnceLock<(Mutex<bool>, std::sync::Condvar)> = OnceLock::new();
-    let pair = WAKE.get_or_init(|| {
-        let pair = (Mutex::new(false), std::sync::Condvar::new());
+    static WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+    static WORKER: std::sync::Once = std::sync::Once::new();
+    WORKER.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("jaxe-sweep".into())
             .spawn(|| {
@@ -808,9 +808,7 @@ fn schedule_sweep_async() {
                 };
                 // SAFETY: sets only this background worker's priority.
                 unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-                let Some((lock, cv)) = WAKE.get() else {
-                    return;
-                };
+                let (lock, cv) = &WAKE;
                 loop {
                     let mut due = lock.lock().unwrap_or_else(|e| e.into_inner());
                     while !*due {
@@ -821,11 +819,10 @@ fn schedule_sweep_async() {
                     let _ = std::panic::catch_unwind(sweep);
                 }
             });
-        pair
     });
-    if let Ok(mut due) = pair.0.try_lock() {
+    if let Ok(mut due) = WAKE.0.try_lock() {
         *due = true;
-        pair.1.notify_one();
+        WAKE.1.notify_one();
     }
 }
 
@@ -1051,7 +1048,8 @@ fn bury(finished: u64) {
     }
     static TARGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static LAST_WAKE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    static WAKE: OnceLock<(Mutex<u64>, std::sync::Condvar)> = OnceLock::new();
+    static WAKE: (Mutex<u64>, std::sync::Condvar) = (Mutex::new(0u64), std::sync::Condvar::new());
+    static WORKER: std::sync::Once = std::sync::Once::new();
     TARGET.fetch_max(finished, Ordering::Release);
     // Throttle background reaper wakes to ~100 ms (~10 Hz) so we never contend
     // with 20k/frame `retire()` calls across the 16 RETIRED shards on 6-core CPUs.
@@ -1064,8 +1062,7 @@ fn bury(finished: u64) {
     {
         return;
     }
-    let pair = WAKE.get_or_init(|| {
-        let pair = (Mutex::new(0u64), std::sync::Condvar::new());
+    WORKER.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("jaxe-bury".into())
             .spawn(|| {
@@ -1074,9 +1071,7 @@ fn bury(finished: u64) {
                 };
                 // SAFETY: sets only this background worker's priority.
                 unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-                let Some((lock, cv)) = WAKE.get() else {
-                    return;
-                };
+                let (lock, cv) = &WAKE;
                 let mut done_up_to = 0u64;
                 loop {
                     let target = {
@@ -1094,13 +1089,12 @@ fn bury(finished: u64) {
                     let _ = std::panic::catch_unwind(|| bury_now(target));
                 }
             });
-        pair
     });
-    if let Ok(mut g) = pair.0.try_lock()
+    if let Ok(mut g) = WAKE.0.try_lock()
         && finished > *g
     {
         *g = finished;
-        pair.1.notify_one();
+        WAKE.1.notify_one();
     }
 }
 
@@ -6499,7 +6493,6 @@ impl Host {
             return;
         };
         let told = !sent.writes.is_empty();
-        let sizes = crate::memory::asked_sizes(order.iter().map(|&i| lists[i].host()));
         let most = {
             let mut line = line();
             let Line { line: items, written, lists: flying, target, seq, .. } = &mut *line;
@@ -6536,8 +6529,6 @@ impl Host {
         }
         if told && !late_writes() {
             self.settle(&mut submitted, WHY_WRITES);
-        } else if sizes {
-            self.settle(&mut submitted, WHY_READ);
         } else if tight {
             self.settle(&mut submitted, WHY_MOST);
         } else if most && relay_exact() {
@@ -11918,6 +11909,18 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
+    /// Matches the mobile SKU marketed by DXGI on this D3D12 device.
+    pub(crate) fn is_rx6700m(&self) -> bool {
+        static IS_RX6700M: OnceLock<bool> = OnceLock::new();
+        *IS_RX6700M.get_or_init(|| {
+            let Some(adapter) = &self.adapter else { return false };
+            // SAFETY: we own the live DXGI adapter interface.
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { return false };
+            desc.VendorId == 0x1002
+                && String::from_utf16_lossy(&desc.Description).to_ascii_lowercase().contains("rx 6700m")
+        })
+    }
+
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does

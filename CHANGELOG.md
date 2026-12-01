@@ -1,0 +1,13 @@
+# Değişiklik geçmişi
+
+## 0.1.0-preview.1 — 2 Aralık 2026
+
+- RX 6700M için süreç bazında WDDM yerel bütçesini kullanan doku ön yükleme sınırı.
+- Lisans kapsamı dışındaki BCPack verilerini harici girdi olarak yükleyen kaynak derlemesi.
+- BVH oluşturma ve kesişim yürütümü devre dışı. Ekran uzayı aydınlatma yaklaşımı korunuyor.
+- D3D12 gönderim dizilerinde sınırlı ön tahsis ve iki bellek geri kazanım worker’ında yarış düzeltmesi.
+- Ayrı önbellek, kayıt, log ve başlatma profili. Sentetik Windows doğrulaması.
+
+## Başlangıç etiketi
+
+`baseline-jaxe-8a1a3ca` upstream kaynak anlık görüntüsünü ve dağıtılabilir BCPack giriş uyarlamasını içerir. Bu etiket RX 6700M önizleme ayarlarından önceki kod karşılaştırması için saklanır.

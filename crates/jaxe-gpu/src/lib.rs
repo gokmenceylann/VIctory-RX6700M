@@ -122,8 +122,6 @@ mod texback;
 
 #[cfg(windows)]
 pub use host::{on_failure, world_entered};
-#[cfg(windows)]
-pub use memory::prepare_inputs;
 
 /// Whether `switch` is on now, if it is one of those `JAXE_AB` turns on and
 /// off while the title runs (`ab`).

@@ -2,7 +2,8 @@
 //! upstream 921d8d3b).
 
 use super::host::{Dispatch, Host, Root, View};
-use super::intersect_tests::build_compute_shader;
+use super::{HostShader, lower, validator};
+use crate::{ShaderError, io, ir, resource, structure};
 use crate::native::{
     ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
 };
@@ -136,4 +137,41 @@ fn guest_cube_gradient_selects_mip_by_footprint() {
         let expected = cases.map(|(_, _, _, mip)| mip);
         assert_eq!(levels.as_slice(), expected, "{name}");
     }
+}
+
+/// `native`, a compute program, translated (the tests' own way: no container).
+fn build_compute_shader(
+    native: &NativeProgram,
+) -> Result<(HostShader, resource::Resources), ShaderError> {
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
+    let io = io::raise(&p, native).expect("io::raise");
+    let lowered = lower::lower(&lower::Parts {
+        native,
+        p: &p,
+        st: &st,
+        io: &io,
+        res: &res,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        prims: Vec::new(),
+        mesh_stride: 0,
+    })?;
+    let shader = HostShader {
+        stage: HwStage::Cs,
+        dxil: lowered.dxil,
+        user_data: lowered.user_data,
+        samplers: lowered.samplers,
+        static_samplers: Vec::new(),
+        root_cbvs: lowered.root_cbvs,
+        root_srvs: lowered.root_srvs,
+        root_uavs: lowered.root_uavs,
+        root_indexed_views: res.root_indexed_views.clone(),
+    };
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+    Ok((shader, res))
 }

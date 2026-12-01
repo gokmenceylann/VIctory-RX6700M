@@ -2111,7 +2111,7 @@ impl State {
                 addresses.push(self.view_address(compute, u.slot, u.dword));
             }
         }
-        crate::memory::ready(list, heap, &addresses, &written, &constants, use_, t.threads)
+        crate::memory::ready(list, heap, &addresses, &written, &constants, use_)
     }
 
     /// The bound heap holding `handle`.
@@ -2386,13 +2386,12 @@ impl State {
             let t = stage.translated();
             // What the shader stores through root views and raw addresses is
             // copied back into title memory afterwards.
-            let writes = (t.stores || !write_skip())
-                && !crate::pipeline::builder_quarantined(self.pipeline as This);
+            let writes = t.stores || !write_skip();
             // Title memory by address: what the shader finds it by.
             let memory = if t.host.root_srvs.contains(&jaxe_shader::emit::SLOT_MEMORY) {
                 // Only through a store by address: what it stores through
                 // views is declared with them.
-                let use_ = if crate::pipeline::is_builder(self.pipeline as This) || writes && t.stores_by_address {
+                let use_ = if writes && t.stores_by_address {
                     crate::memory::Use::Builds { back: writes }
                 } else {
                     crate::memory::Use::Reads
@@ -3036,7 +3035,8 @@ impl State {
             return;
         }
         let _p2_ht_bk = crate::phase2_prof::span(crate::phase2_prof::t::HT_BOOKKEEP);
-        let memory = crate::host::host().and_then(|h| h.video_memory());
+        let device = crate::host::host();
+        let memory = device.and_then(crate::host::Host::video_memory);
         // `JAXE_TEXTURE_STAGE_MB` sets it: a backlog of tens of thousands of
         // textures (a scene's first minutes) then drains in fewer frames.
         static PER_FRAME_MB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -3178,6 +3178,12 @@ impl State {
                 crate::residency::limited_host_ram(),
                 crate::texture::live_staging_bytes(),
             )
+        };
+        let bytes_at_most = if !required && asked.is_none() && device.is_some_and(crate::host::Host::is_rx6700m) {
+            let headroom = crate::residency::rx6700m_prefetch_bytes(memory);
+            bytes_at_most.min(SPENT.load(Ordering::Relaxed).saturating_add(headroom))
+        } else {
+            bytes_at_most
         };
         drop(_p2_ht_bk);
         crate::phase2_prof::inc_by(crate::phase2_prof::c::HT_SLOTS_SCANNED, due.len() as u64);
@@ -3652,8 +3658,8 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return;
         }
-        // The ray-tracing structure builder's stages run all or none.
-        if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+        // BVH construction is disabled in this build.
+        if crate::pipeline::is_builder(self.pipeline as This) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             if crate::pipeline::drop_log_on() {
                 crate::pipeline::note_why("a stage of the ray-tracing structure builder, which is off".to_owned());
@@ -3679,20 +3685,10 @@ impl State {
         }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
-            // A stage of the structure builder that cannot be bound is a
-            // dropped stage: the others stop too.
-            if crate::pipeline::is_builder(self.pipeline as This) {
-                crate::pipeline::builder_rests("one of its dispatches could not be bound");
-            }
             return;
         }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
-        #[cfg(feature = "diagnostics")]
-        if crate::pipeline::is_builder(self.pipeline as This) {
-            crate::capture::op(list as *const _ as usize, || format!("builder {}", p.name));
-            self.list_dropped_roots([x, y, z]);
-        }
         // Counted in threads: whole groups of them, and the program is told
         // how many of the last one run, where it asks (its `bind` set that to
         // all of them).
@@ -5196,7 +5192,7 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         }
-        if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+        if crate::pipeline::is_builder(self.pipeline as This) {
             return false;
         }
         const DRAW: u32 = 0;

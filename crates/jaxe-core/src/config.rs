@@ -50,13 +50,7 @@ impl Config {
     /// Loads configuration from the environment and the config file.
     pub fn load() -> Result<Self> {
         let explicit = explicit_config_path(|k| std::env::var_os(k));
-        let path = explicit
-            .clone()
-            .unwrap_or_else(|| {
-                // (A config file from an older release, under its old name, still counts.)
-                let legacy = PathBuf::from(concat!("vic", "tory.toml"));
-                if !PathBuf::from("jaxe.toml").is_file() && legacy.is_file() { legacy } else { PathBuf::from("jaxe.toml") }
-            });
+        let path = explicit.clone().unwrap_or_else(|| PathBuf::from("jaxe.toml"));
         let file = if path.is_file() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;

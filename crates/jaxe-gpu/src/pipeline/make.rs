@@ -378,12 +378,6 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
     }
 }
 
-/// The hashes of the shaders `p` is made of.
-pub(crate) fn hashes(p: &Pending) -> String {
-    let hashes: Vec<&str> = p.shaders.iter().map(|s| s.hash.as_str()).collect();
-    hashes.join("+")
-}
-
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 /// Number of threads currently waiting in [`wait`]; avoids taking `DONE`'s
@@ -474,13 +468,6 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         ReadyState::Ready(hp) => Some(hp),
         ReadyState::Failed | ReadyState::Pending => None,
     }
-}
-
-/// Makes `p` on this thread if it is not made yet (waiting for a worker
-/// that is making it); whether it has a host pipeline.
-pub(crate) fn now(p: &Arc<Pending>) -> bool {
-    p.make();
-    p.made.get().is_some_and(|made| made.is_some())
 }
 
 /// At the title's creation of a pipeline: starts it at once if an earlier

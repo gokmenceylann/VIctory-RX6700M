@@ -1,70 +1,8 @@
-//! Title memory by address, for translated shaders that read and write
-//! through raw 40-bit addresses (`jaxe_shader::emit::SLOT_MEMORY`: the
-//! console's ray-tracing structure builder and the programs that walk its
-//! structures; the structures themselves lie in plain title memory, in no
-//! buffer object).
-//!
-//! A 64 KiB page in a title buffer that holds all of it is in that buffer's
-//! copy ([`crate::shadow`]), which every other access uses. A page outside
-//! buffers has a page of its own in an **arena**: memory of ours with a copy
-//! on the card ([`crate::shadow::by_address`]). The streamed structures lie
-//! anywhere between other data (6.6 GB of title memory in 4 MiB windows, run
-//! light-1; 8 GB in windows of 256 KiB, light-2), so a page is what is kept.
-//!
-//! This module keeps what a shader needs to find the pages:
-//!
-//! - the **directory**: per 64 KiB page of title address space the number
-//!   of the copy that holds the page (0: none) and the page's byte offset
-//!   in it; one for all lists, entries only ever go from empty to filled.
-//!   The CPU writes it in memory of its own and shaders read a copy of that
-//!   on the card, brought up to date as title memory is (over the bus, every
-//!   step of every ray waited for it);
-//! - per view heap a run of slots with a raw unordered access view of each
-//!   numbered copy (slot 0 of the run: a null view, for pages without a
-//!   copy);
-//! - the **faults**: the page numbers shaders found empty, read back here
-//!   once a frame, so the pages are there from the next frame on. A pointer a
-//!   shader takes out of memory cannot be known before it runs.
-//!
-//! **A page that is not there when a shader touches it is a lost access**:
-//! the read gives 0, the store is dropped, and the fault note only helps
-//! the next frame. For the structure builder that is the same as a dropped
-//! stage, so before one of its dispatches the host makes ready what it can
-//! see the dispatch name:
-//!
-//! - 256 KiB from each root view outside buffers, and where title memory has a
-//!   packed ("dehydrated") structure there, all of it: the title ships its
-//!   structures packed, and the builder's rehydration stages unpack each in
-//!   place once it is streamed in;
-//! - 4 MiB from each unordered access view outside buffers (structures built);
-//! - the page of each pair of root constants that is a title address and of
-//!   each root constant that is one in 256-byte units;
-//! - the first page of every structure a list's upload memory names
-//!   (a top-level build's instances).
-//!
-//! **What comes back to title memory**: what the builder stores in title
-//! buffers of at most [`BACK`] bytes it names (the sizes the title reads to
-//! make a structure smaller). Structures and scratch memory stay on the card
-//! (the first whole run of the builder wrote garbage over the title's
-//! objects). So an arena's page is the only place a structure is whole, and
-//! title memory must not go over it: of a page the title wrote only the
-//! dwords that changed since they were last taken go up. A packed structure
-//! goes up whole when the builder comes to it, whatever is known of it: the
-//! same bytes streamed in again do not differ from those last taken, and the
-//! card holds them unpacked (run light-3: a quarter of the structures
-//! unpacked a second time, into garbage all over their neighbours).
-//!
-//! **Stores are bounded**: a structure the builder misreads makes it store
-//! anywhere. Pages of title buffers take its stores only once one of its
-//! dispatches was given that buffer as an unordered access view (its scratch
-//! memory, its results); what else a store reaches is an arena's.
-//!
-//! A packed structure is gone when title memory has no header of it any more
-//! (looked at over [`SWEEP`] frames); the pages it alone has are given back.
-//!
-//! shortcut: a page held for anything else is kept for the rest of the run.
-//! shortcut: pages a list does not name are looked at again in turn, over
-//! [`SWEEP`] frames.
+//! Mirrors the title pages accessed through raw 40-bit shader addresses.
+//! Existing title buffer copies are reused. Pages outside buffers live in
+//! arenas with a directory and per-heap raw views. Missing pages read as
+//! zero on the GPU and are collected for later frames. Writable views
+//! retain existing copy-back and write-watch ordering.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -88,14 +26,10 @@ const PIECE: usize = 4096;
 const MOST: usize = 3 << 14;
 /// Pages of title memory with small title buffers in them, at most.
 const WINDOWS: usize = 512;
-/// The biggest packed structure taken for one.
-const PACKED: u64 = 64 << 20;
 /// For so many frames what a page holds may still be on its way.
 const YOUNG: u64 = 4;
 /// Free pages there are, at least, when a list is recorded.
 const SPARE: usize = 1024;
-/// A packed structure not named for so many frames is another one.
-const AGAIN: u64 = 8;
 /// From a root view; from one that is written (a structure being built).
 const VIEW: u64 = 256 << 10;
 const BUILT: u64 = 4 << 20;
@@ -128,19 +62,6 @@ struct Held {
     /// The frame it was last looked at in, and the one it came in.
     looked: u64,
     born: u64,
-    /// Packed structures that have bytes in it, and whether it is held for
-    /// them alone.
-    owners: u32,
-    theirs: bool,
-}
-
-/// A packed structure the builder came to.
-struct Packed {
-    /// The frame it last did.
-    frame: u64,
-    len: u64,
-    /// Its first two dwords in title memory.
-    header: u64,
 }
 
 struct Memory {
@@ -160,11 +81,6 @@ struct Memory {
     sweep: usize,
     /// Windows of title memory itself ([`Memory::map`]).
     windows: usize,
-    /// Packed structures the builder came to: the frame it last did.
-    packed: HashMap<u64, Packed>,
-    /// Their addresses in the order they came, and where the sweep is.
-    packed_order: Vec<u64>,
-    packed_sweep: usize,
     /// Places of pages that are free: the copy, the address in the arena.
     free: Vec<(usize, usize)>,
     /// Copies of title buffers the builder may store in.
@@ -181,8 +97,6 @@ struct Memory {
     stats: Stats,
     #[cfg(feature = "diagnostics")]
     dump: dump::Dump,
-    #[cfg(feature = "diagnostics")]
-    trace: trace::Trace,
 }
 
 /// Since the last report.
@@ -196,9 +110,6 @@ struct Stats {
     /// Pages looked at, bytes that changed, packed structures sent.
     looked: u64,
     changed: u64,
-    packed: u64,
-    packed_bytes: u64,
-    gone: u64,
     /// Pages that came for an address in constants, a written view, another
     /// view, a structure named in upload memory.
     came: [u64; 4],
@@ -263,9 +174,6 @@ impl Memory {
             order: Vec::new(),
             sweep: 0,
             windows: 0,
-            packed: HashMap::new(),
-            packed_order: Vec::new(),
-            packed_sweep: 0,
             free: Vec::new(),
             open: Default::default(),
             faulted: 0,
@@ -275,8 +183,6 @@ impl Memory {
             stats: Stats::default(),
             #[cfg(feature = "diagnostics")]
             dump: Default::default(),
-            #[cfg(feature = "diagnostics")]
-            trace: Default::default(),
         })
     }
 
@@ -423,38 +329,12 @@ impl Memory {
 
     /// `page` is held at `at` in the arena that is `copy`.
     fn hold(&mut self, page: u64, at: usize, copy: usize) {
-        self.pages.insert(page, Held { at, copy, taken: 0, looked: u64::MAX, born: self.frame, owners: 0, theirs: false });
+        self.pages.insert(page, Held { at, copy, taken: 0, looked: u64::MAX, born: self.frame });
         self.order.push(page);
         fill(self.entry(page), copy, at as u64 - self.copies[copy].span().0);
     }
 
-    /// The packed structure at `address` is gone: the pages it alone had are
-    /// given back.
-    fn gone(&mut self, address: u64) {
-        let Some(packed) = self.packed.remove(&address) else { return };
-        for page in address / PAGE..=(address + packed.len - 1) / PAGE {
-            let Some(held) = self.pages.get_mut(&page) else { continue };
-            held.owners = held.owners.saturating_sub(1);
-            if held.owners == 0 && held.theirs {
-                self.free.push((held.copy, held.at));
-                self.pages.remove(&page);
-                // SAFETY: an entry of the directory, under the mutex.
-                unsafe { self.entry(page).write_volatile(0) };
-            }
-        }
-        self.stats.gone += 1;
-    }
-
-    /// Whether the packed structure at `address` is still in title memory.
-    fn there(&self, address: u64) -> bool {
-        let mut header = [0u8; 8];
-        crate::texture::committed(address as *const u8, 8) && {
-            crate::host::copy_mapped(header.as_mut_ptr(), address as *const u8, 8, false);
-            self.packed.get(&address).is_some_and(|p| p.header == u64::from_le_bytes(header))
-        }
-    }
-
-    /// Looks at some of the pages and packed structures again.
+    /// Look at the next set of mirrored pages.
     fn look_again(&mut self) {
         for _ in 0..self.order.len().div_ceil(SWEEP) {
             self.sweep = (self.sweep + 1) % self.order.len();
@@ -468,18 +348,7 @@ impl Memory {
                 }
             }
         }
-        for _ in 0..self.packed_order.len().div_ceil(SWEEP) {
-            self.packed_sweep = (self.packed_sweep + 1) % self.packed_order.len();
-            let address = self.packed_order[self.packed_sweep];
-            if !self.packed.contains_key(&address) {
-                self.packed_order.swap_remove(self.packed_sweep);
-                if self.packed_order.is_empty() {
-                    break;
-                }
-            } else if !self.there(address) {
-                self.gone(address);
-            }
-        }
+
     }
 
     /// A dispatch of the builder was given `address` to write: if it is in a
@@ -564,113 +433,28 @@ impl Memory {
         self.stats.micros += started.elapsed().as_micros() as u64;
     }
 
-    /// The bytes of a packed structure title memory has at `address` by now,
-    /// and its first two dwords.
-    fn packed_at(&self, address: u64) -> Option<(u64, u64)> {
-        if address & 0xFF != 0 {
-            return None;
-        }
-        let mut header = [0u8; 8];
-        crate::host::copy_mapped(header.as_mut_ptr(), address as *const u8, 8, false);
-        let header = u64::from_le_bytes(header);
-        Some((packed_len(header)?, header))
-    }
-
-    /// At the submission of a list whose builder dispatch was given `address`
-    /// outside buffers, in the order of its copies: what title memory has
-    /// there now goes up. When the dispatch is recorded it may not be there
-    /// yet: the title's queue waits for its streaming. (Nothing is asked of
-    /// the write watch here: the submission's asking stands.)
-    fn land(&mut self, address: u64) {
+    /// Refresh recently mirrored pages after the title's preceding copies.
+    fn refresh_recent(&mut self, address: u64) {
         let page = address / PAGE;
         if !crate::texture::committed((page * PAGE) as *const u8, PAGE as usize) {
             return;
         }
-        let Some((len, header)) = self.packed_at(address) else {
-            // Anything else: what came since its page was first taken.
-            for page in page..=(address + VIEW - 1) / PAGE {
-                if self.pages.get(&page).is_some_and(|h| h.born + YOUNG >= self.frame) {
-                    self.take(page, 0, PAGE as usize, false);
+        for page in page..=(address + VIEW - 1) / PAGE {
+            let Some(held) = self.pages.get(&page) else { continue };
+            if held.born + YOUNG < self.frame {
+                continue;
+            }
+            let mut title = [0u8; PIECE];
+            for offset in (0..PAGE as usize).step_by(PIECE) {
+                let source = page as usize * PAGE as usize + offset;
+                crate::host::copy_mapped(title.as_mut_ptr(), source as *const u8, PIECE, false);
+                // SAFETY: this range belongs to the arena under the memory lock.
+                let ours = unsafe { std::slice::from_raw_parts_mut((held.at + offset) as *mut u8, PIECE) };
+                if ours != title {
+                    ours.copy_from_slice(&title);
+                    crate::watch::wrote(held.at + offset, PIECE);
                 }
             }
-            return;
-        };
-        if let Some(known) = self.packed.get_mut(&address) {
-            let soon = known.frame + AGAIN >= self.frame;
-            known.frame = self.frame;
-            if known.header == header && soon {
-                return;
-            }
-            if known.header != header {
-                self.gone(address);
-            }
-        }
-        let last = (address + len - 1) / PAGE;
-        if !self.packed.contains_key(&address) {
-            self.packed.insert(address, Packed { frame: self.frame, len, header });
-            self.packed_order.push(address);
-            for page in page..=last {
-                let new = self.copy_of(page).is_none();
-                if new && !self.place(page) {
-                    continue;
-                }
-                if let Some(held) = self.pages.get_mut(&page) {
-                    held.owners += 1;
-                    held.theirs |= new;
-                }
-            }
-            self.stats.packed_bytes += len;
-        }
-        for page in page..=last {
-            let from = address.max(page * PAGE) - page * PAGE;
-            let to = (address + len).min((page + 1) * PAGE) - page * PAGE;
-            self.take(page, from as usize, to as usize, true);
-        }
-        self.stats.packed += 1;
-    }
-
-    /// A place in an arena for a page of committed title memory, at a
-    /// submission: only one there is already (the list brings up the arenas
-    /// it knew when it was recorded).
-    fn place(&mut self, page: u64) -> bool {
-        if page < 0x1_0000
-            || page >= u64::from(MEMORY_PAGES) - 1
-            || !crate::texture::committed((page * PAGE) as *const u8, PAGE as usize)
-            || crate::shadow::in_buffer(page * PAGE, PAGE).is_some()
-        {
-            return false;
-        }
-        let Some((copy, at)) = self.free.pop() else {
-            return false;
-        };
-        self.hold(page, at, copy);
-        crate::watch::wrote(self.entry(page) as usize, 8);
-        self.take(page, 0, PAGE as usize, true);
-        true
-    }
-
-    /// Bytes `from..to` of `page` from title memory into its arena's page, at
-    /// a submission; `whole`: sent whether they differ from those last taken
-    /// or not.
-    fn take(&mut self, page: u64, from: usize, to: usize, whole: bool) {
-        let Some(held) = self.pages.get(&page) else { return };
-        let shadow = &self.copies[held.copy];
-        let base = held.at - shadow.span().0 as usize;
-        let mut title = [0u8; PIECE];
-        let mut at = from;
-        while at < to {
-            let n = (PIECE - at % PIECE).min(to - at);
-            crate::host::copy_mapped(title.as_mut_ptr(), (page as usize * PAGE as usize + at) as *const u8, n, false);
-            // SAFETY: a page of an arena of ours, under the mutex.
-            let ours = unsafe { std::slice::from_raw_parts_mut((held.at + at) as *mut u8, n) };
-            if *ours != title[..n] {
-                ours.copy_from_slice(&title[..n]);
-                crate::watch::wrote(held.at + at, n);
-            }
-            at += n;
-        }
-        if whole {
-            shadow.resend(base + from, base + to);
         }
     }
 
@@ -784,7 +568,7 @@ impl Memory {
         tracing::info!(
             "title memory by address: {} pages ({} MB) in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
              {:.1} pages that had no copy, {:.1} pages turned down, {:.1} results brought back; {:.0} pages looked at, {:.1} KB changed, \
-             {:.1} packed structures ({} there), {:.2} ms; {} windows; since the last line {} KB of packed structures came and {} of them went, \
+             {:.2} ms; {} windows; \
              and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}",
             self.pages.len(),
             (self.pages.len() as u64 * PAGE) >> 20,
@@ -797,12 +581,8 @@ impl Memory {
             s.back as f64 / frames,
             s.looked as f64 / frames,
             s.changed as f64 / 1024.0 / frames,
-            s.packed as f64 / frames,
-            self.packed.len(),
             s.micros as f64 / 1000.0 / frames,
             self.windows,
-            s.packed_bytes >> 10,
-            s.gone,
             s.came[0],
             s.came[1],
             s.came[2],
@@ -811,101 +591,6 @@ impl Memory {
         );
         self.stats.from = Some((now, self.frame));
     }
-}
-
-/// A list with this key ([`HostList::used`]) asks the builder for sizes.
-const SIZES: usize = usize::MAX - (9 << 33);
-
-/// Whether a submission that asks for the sizes of structures is waited for,
-/// and landed, before the title goes on (`JAXE_BVH_SIZES_WAIT=1`; off).
-///
-/// Off: it does not help. In run light-15, with it, 33 of 154 copies had the
-/// slot's old size still (all of them recorded one frame after the size was
-/// asked for) against 53 of 230 in light-11, 48 of 275 dynamic structures
-/// were good, and the title asks in every frame, so every frame waits (109 ms
-/// against 90). The title reads the slot before our submission of the asking
-/// list is through, or reads it for another purpose; not known.
-///
-/// The title asks for a new structure's compacted size (a program of one
-/// thread stores it into a small buffer), reads it a frame or two later
-/// without looking whether it is there, takes memory of that size and copies
-/// the structure into it. With submissions that land up to two frames late it
-/// read what the slot held before, some other structure's size, and the copy
-/// wrote over its neighbours: of 230 such copies of run light-11, 99 were
-/// asked for two frames earlier and landed in that frame, none of those with
-/// the right size.
-fn sizes_wait() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_BVH_SIZES_WAIT").is_some_and(|v| v == "1"))
-}
-
-/// Whether a dispatch of the builder is its program of a structure's size:
-/// one thread, the structure's address and what to store (1: the compacted
-/// size) as constants, a small title buffer to store into.
-fn asks_size(written: &[u64], constants: &[u32], threads: Option<[u32; 3]>) -> bool {
-    threads == Some([1, 1, 1])
-        && matches!(*constants, [_, hi, 1..=3, ..] if (1..0x20).contains(&hi))
-        && written.first().is_some_and(|&at| crate::shadow::in_buffer(at, 1).is_some_and(|b| b.1 <= BACK))
-}
-
-/// `JAXE_BVH_SIZE_COPY`: the title's small buffer copies out of the
-/// builder's compacted sizes take what the builder stored, not what title
-/// memory held at submission (`HostList::late_size_copy`, `host/place.rs`).
-///
-/// On whenever the builder is (`JAXE_BVH_BUILDER=1`); `JAXE_BVH_SIZE_COPY=0`
-/// turns it off. Without the builder nothing stores sizes: off.
-pub(crate) fn size_copies() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        size_copies_asked(
-            std::env::var("JAXE_BVH_SIZE_COPY").ok().as_deref(),
-            std::env::var_os("JAXE_BVH_BUILDER").is_some_and(|v| v == "1"),
-        )
-    })
-}
-
-/// [`size_copies`] of the switch's value and whether the builder is on.
-fn size_copies_asked(value: Option<&str>, builder: bool) -> bool {
-    builder && value.is_none_or(|v| v.trim() != "0")
-}
-
-/// The 4 KiB pages the builder's size programs store in ([`size_copies`]).
-static SIZE_PAGES: Mutex<std::collections::BTreeSet<u64>> = Mutex::new(std::collections::BTreeSet::new());
-
-/// Whether `[at, at + len)` lies in pages the builder's size programs store in.
-pub(crate) fn in_size_pages(at: u64, len: u64) -> bool {
-    let pages = SIZE_PAGES.lock().unwrap_or_else(|e| e.into_inner());
-    len > 0 && (at / 4096..=(at + len - 1) / 4096).all(|p| pages.contains(&p))
-}
-
-/// With [`size_copies`]: small title copies that could not be placed, put
-/// behind their list (`late`) or left at submission; a "bvh size copy" line
-/// now and then.
-pub(crate) fn size_copy_counted(late: bool) {
-    static COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
-    use std::sync::atomic::Ordering::Relaxed;
-    let n = COUNTS[usize::from(late)].fetch_add(1, Relaxed) + 1;
-    if late && (n.is_power_of_two() || n.is_multiple_of(5000)) {
-        tracing::info!(
-            "bvh size copy: {n} small copies out of the builder's sizes done behind their list, {} other small copies left at submission, {} size pages",
-            COUNTS[0].load(Relaxed),
-            SIZE_PAGES.lock().unwrap_or_else(|e| e.into_inner()).len()
-        );
-    }
-}
-
-/// Whether one of `lists` asks for sizes.
-pub(crate) fn asked_sizes<'a>(lists: impl Iterator<Item = &'a HostList>) -> bool {
-    let mut lists = lists;
-    let asked = sizes_wait() && lists.any(|l| l.used(SIZES));
-    if asked {
-        static TIMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = TIMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if n.is_power_of_two() || n.is_multiple_of(100) {
-            tracing::info!(n, frame = crate::frame::current(), "submissions that ask for structures' sizes, waited for");
-        }
-    }
-    asked
 }
 
 /// [`fill`] of a page stores by address do not reach.
@@ -920,18 +605,6 @@ fn fill(entry: *mut u32, n: usize, offset: u64) {
         entry.add(1).write_volatile(offset as u32);
         entry.write_volatile(n as u32 + 1);
     }
-}
-
-/// The bytes of a packed structure whose first two dwords these are: the
-/// version (6) with the marks of a bottom level and of one that is packed,
-/// and its size unpacked in 64-byte nodes.
-fn packed_len(header: u64) -> Option<u64> {
-    let (version, nodes) = (header as u32, header >> 32);
-    let marks = version >> 16;
-    // The header counts its nodes of 64 bytes without the last one: the
-    // builder's own program of a structure's size stores one more.
-    let len = (nodes + 1) * 64;
-    (version & 0xFFFF == 6 && marks & 0x8100 == 0x8100 && nodes > 0 && len <= PACKED).then_some(len)
 }
 
 /// Puts what `title` holds into `ours` (what was last taken): the dwords that
@@ -954,42 +627,6 @@ fn merge(title: &[u8; PIECE], ours: &mut [u8], never: bool) -> usize {
     changed
 }
 
-/// The title asked the structure builder to unpack packed structures whose
-/// unpacking reads these title ranges (their geometry: vertices, indices,
-/// transforms; `jaxe_hle::rehydrate_prep`). With `apply` they are made
-/// ready now, before the builder records its stages: those read them by
-/// address through pointers in their inputs, which nothing else here sees,
-/// and a page without a copy reads 0 at a stage that runs once (static
-/// structures unpacked with zero or stale floats for the rest of the run).
-/// Returns the pages without a copy before, and after, and the frame.
-pub fn prepare_inputs(ranges: &[(u64, u64)], apply: bool) -> (u32, u32, u64) {
-    let mut guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(m) = guard.as_mut() else {
-        return (0, 0, 0);
-    };
-    let missing = |m: &Memory, at: u64, len: u64| {
-        (at / PAGE..=(at + len - 1) / PAGE)
-            .filter(|&p| m.copy_of(p).is_none())
-            .count() as u32
-    };
-    let (mut before, mut after) = (0, 0);
-    for &(at, len) in ranges {
-        if len == 0 || at < 1 << 32 {
-            continue;
-        }
-        let len = len.min(PACKED);
-        if at.checked_add(len).is_none() {
-            continue;
-        }
-        before += missing(m, at, len);
-        if apply {
-            m.ready(at, len);
-        }
-        after += missing(m, at, len);
-    }
-    (before, after, m.frame)
-}
-
 /// Before a draw whose shader reads title memory by address: what its
 /// root arguments name is made ready (`addresses`: its root views, of them
 /// `written` those it writes; `constants`: its root constants, see the
@@ -1003,7 +640,6 @@ pub(crate) fn ready(
     written: &[u64],
     constants: &[u32],
     use_: Use,
-    threads: Option<[u32; 3]>,
 ) -> Option<Ready> {
     let mut guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
@@ -1017,20 +653,8 @@ pub(crate) fn ready(
         m.take_faults();
         m.look_again();
         m.report();
-        #[cfg(feature = "diagnostics")]
-        m.trace.look(frame);
-    }
-    #[cfg(feature = "diagnostics")]
-    if use_ != Use::Reads {
-        m.trace.dispatch(frame, list, addresses, written, constants, threads);
     }
     let builds = use_ != Use::Reads;
-    if builds && sizes_wait() && asks_size(written, constants, threads) {
-        list.first_use(SIZES);
-    }
-    if builds && size_copies() && asks_size(written, constants, threads) {
-        SIZE_PAGES.lock().unwrap_or_else(|e| e.into_inner()).insert(written[0] / 4096);
-    }
     while builds && m.free.len() < SPARE && m.pages.len() + m.free.len() < MOST && m.another() {}
     m.stats.uses[usize::from(builds)] += 1;
     // Once per list and page named: the builder dispatches hundreds of times
@@ -1062,31 +686,14 @@ pub(crate) fn ready(
     }
     let mut came = [held(m) - before, 0, 0, 0];
     for &at in addresses.iter().filter(|&&a| a >= 1 << 32) {
-        // (Several structures to a page.)
-        let mut packed = false;
         if builds
             && list.first_use(usize::MAX - (3 << 33) - (at >> 8) as usize)
             && crate::shadow::in_buffer(at, 1).is_none()
             && m.possible(at / PAGE)
         {
-            // What it needs, as far as it is known now; the rest when the
-            // list is submitted ([`Memory::land`]).
-            if let Some((len, _)) = m.packed_at(at) {
-                packed = true;
-                for page in at / PAGE..=(at + len - 1) / PAGE {
-                    let new = m.copy_of(page).is_none();
-                    if m.map(page)
-                        && new
-                        && let Some(held) = m.pages.get_mut(&page)
-                    {
-                        held.theirs = true;
-                    }
-                }
-                m.bring(at / PAGE, (at + len - 1) / PAGE + 1);
-            }
             list.defer_host(move || {
                 if let Some(m) = MEMORY.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    m.land(at);
+                    m.refresh_recent(at);
                 }
             });
             m.bring_up(list);
@@ -1100,7 +707,7 @@ pub(crate) fn ready(
                 m.small(list, start, len);
             }
             m.opens(at);
-            if !packed && crate::shadow::in_buffer(at, 1).is_none() {
+            if crate::shadow::in_buffer(at, 1).is_none() {
                 #[cfg(feature = "diagnostics")]
                 {
                     let built = m.dump.built.entry(at).or_insert((frame, frame, 0));
@@ -1111,7 +718,7 @@ pub(crate) fn ready(
                 came[1] += held(m).saturating_sub(before);
             }
         }
-        if packed || !named(2, at) {
+        if !named(2, at) {
             continue;
         }
         let before = held(m);
@@ -1173,101 +780,6 @@ pub(crate) fn ready(
         faults: m.faults.2,
         base,
     })
-}
-
-/// `JAXE_BVH_TRACE=1`: the sizes the builder is asked for (its program of
-/// one thread that stores a structure's compacted size) and when title memory
-/// has them, and the copies to a place of that size.
-#[cfg(feature = "diagnostics")]
-mod trace {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Trace {
-        /// Frame, where the size goes, the structure, what title memory had.
-        asked: Vec<(u64, u64, u64, u64)>,
-        /// By structure, what its size was when last seen to change.
-        sizes: HashMap<u64, (u64, u64)>,
-        said: u32,
-    }
-
-    fn on() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("JAXE_BVH_TRACE").is_some_and(|v| v == "1"))
-    }
-
-    fn value(at: u64) -> u64 {
-        let mut b = [0u8; 8];
-        crate::host::copy_mapped(b.as_mut_ptr(), at as *const u8, 8, false);
-        u64::from_le_bytes(b)
-    }
-
-    impl Trace {
-        fn say(&mut self, text: String) {
-            self.said += 1;
-            if self.said < 6000 {
-                tracing::info!("bvh trace: {text}");
-            }
-        }
-
-        pub(super) fn look(&mut self, frame: u64) {
-            if !on() {
-                return;
-            }
-            let mut gone = Vec::new();
-            for i in 0..self.asked.len() {
-                let (then, at, structure, was) = self.asked[i];
-                let now = value(at);
-                if now != was {
-                    self.sizes.insert(structure, (now, frame));
-                    gone.push(i);
-                    self.say(format!("frame {frame}: size of {structure:#x} at {at:#x} asked in {then}: {was:#x} -> {now:#x}"));
-                } else if frame > then + 60 {
-                    gone.push(i);
-                    self.say(format!("frame {frame}: size of {structure:#x} at {at:#x} asked in {then}: still {was:#x}"));
-                }
-            }
-            for i in gone.into_iter().rev() {
-                self.asked.swap_remove(i);
-            }
-        }
-
-        pub(super) fn dispatch(
-            &mut self,
-            frame: u64,
-            list: &HostList,
-            addresses: &[u64],
-            written: &[u64],
-            constants: &[u32],
-            threads: Option<[u32; 3]>,
-        ) {
-            if !on() {
-                return;
-            }
-            let _ = addresses;
-            let list = std::ptr::from_ref(list) as usize & 0xFFFF_FFFF;
-            if threads == Some([1, 1, 1])
-                && let [lo, hi, mode, ..] = *constants
-                && (1..=3).contains(&mode)
-                && hi < 0x20
-                && let Some(&at) = written.first()
-                && crate::shadow::in_buffer(at, 1).is_some_and(|b| b.1 <= BACK)
-            {
-                let structure = u64::from(lo) | u64::from(hi) << 32;
-                let was = value(at);
-                self.say(format!("frame {frame} list {list:x}: asks mode {mode} of {structure:#x} to {at:#x}, there {was:#x}"));
-                if mode == 1 {
-                    self.asked.push((frame, at, structure, was));
-                }
-            } else if threads == Some([32, 1, 1])
-                && let [from, to] = *written
-                && [from, to].iter().all(|&a| a >= 1 << 32 && crate::shadow::in_buffer(a, 1).is_none())
-            {
-                let known = self.sizes.get(&from).copied();
-                self.say(format!("frame {frame} list {list:x}: copies {from:#x} to {to:#x} constants {:x?}, its size was {known:x?}", &constants[..constants.len().min(4)]));
-            }
-        }
-    }
 }
 
 /// `JAXE_MEMORY_DUMP=<folder>`: when a file `go` appears there, the arenas
@@ -1335,9 +847,6 @@ mod dump {
                 for (a, (first, last, n)) in &self.dump.built {
                     text += &format!("built {a:#x} {first} {last} {n}\n");
                 }
-                for (a, p) in &self.packed {
-                    text += &format!("packed {a:#x} {} {}\n", p.len, p.frame);
-                }
                 text += &format!("frame {}\n", self.frame);
                 for (page, held) in &self.pages {
                     let arena = self.arenas.iter().position(|a| a.0 == held.copy).unwrap_or(usize::MAX);
@@ -1382,14 +891,6 @@ mod dump {
 mod tests {
     use super::*;
 
-    #[test]
-    fn size_copies_go_with_the_builder_unless_switched_off() {
-        assert!(size_copies_asked(None, true));
-        assert!(size_copies_asked(Some("1"), true));
-        assert!(!size_copies_asked(Some(" 0 "), true));
-        assert!(!size_copies_asked(None, false));
-        assert!(!size_copies_asked(Some("1"), false));
-    }
 
     #[test]
     fn a_piece_takes_what_changed() {
@@ -1404,15 +905,4 @@ mod tests {
         assert_eq!(ours, title);
     }
 
-    #[test]
-    fn a_packed_structure_is_known_by_its_header() {
-        let header = |version: u32, nodes: u32| u64::from(version) | u64::from(nodes) << 32;
-        assert_eq!(packed_len(header(0x8102_0006, 0x9a1a)), Some(0x9a1b * 64));
-        // Unpacked, a top level, another version, no size, too big.
-        assert_eq!(packed_len(header(0x8002_0006, 0x9a1a)), None);
-        assert_eq!(packed_len(header(0x0000_0006, 5)), None);
-        assert_eq!(packed_len(header(0x8102_0007, 5)), None);
-        assert_eq!(packed_len(header(0x8102_0006, 0)), None);
-        assert_eq!(packed_len(header(0x8102_0006, 1 << 21)), None);
-    }
 }

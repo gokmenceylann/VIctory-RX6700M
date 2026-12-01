@@ -20,11 +20,6 @@ use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usa
 use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source};
 use crate::structure::{Atom, Bool, LaneExit, Structured};
 
-/// The ray-tracing node test (`image_bvh_intersect_ray`), a child module so
-/// it shares the emitter's state.
-#[path = "intersect.rs"]
-pub(super) mod intersect;
-
 type Why = &'static str;
 
 /// How an interpolation evaluates an input channel.
@@ -3849,19 +3844,13 @@ impl<'a> Lower<'a> {
         let k31 = self.s.m.i32(31);
         let sign = self.s.m.bin(c, Bin::AShr, off, k31);
         let hi = self.s.m.bin(c, Bin::Add, hi, carry);
-        let mut hi = self.s.m.bin(c, Bin::Add, hi, sign);
-        let mut sum = sum;
-        if super::builder_bounds() {
-            // No structure is near 64 MiB (the greatest seen has 14). One
-            // whose memory was written over says it has gigabytes, and the
-            // builder's copy of it went through all other structures' memory
-            // after it and, past 2 GiB, before it. Nothing is there instead.
-            let (below, all, zero) = (self.s.m.i32(16 << 20), self.s.m.i32(80 << 20), self.s.m.i32(0));
-            let at = self.s.m.bin(c, Bin::Add, off, below);
-            let near = self.s.m.cmp(c, pred::IULT, at, all);
-            sum = self.s.m.select(c, near, sum, zero);
-            hi = self.s.m.select(c, near, hi, zero);
-        }
+        let hi = self.s.m.bin(c, Bin::Add, hi, sign);
+        // Keep address-based root accesses near the supplied root view.
+        let (below, all, zero) = (self.s.m.i32(16 << 20), self.s.m.i32(80 << 20), self.s.m.i32(0));
+        let at = self.s.m.bin(c, Bin::Add, off, below);
+        let near = self.s.m.cmp(c, pred::IULT, at, all);
+        let sum = self.s.m.select(c, near, sum, zero);
+        let hi = self.s.m.select(c, near, hi, zero);
         let (h, byte) = self.memory(sum, hi, guard, store);
         self.root_copy = Some(h);
         Some((h, byte))
@@ -5119,6 +5108,38 @@ impl<'a> Lower<'a> {
         inst.write(pick(reg)?)
     }
 
+    fn bvh_miss(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+        let Fields::Image {
+            data: Operand::Vector { reg: dst, .. },
+            addr,
+            dmask: 0xf,
+            a16: false,
+            d16: false,
+            tfe: false,
+            lwe: false,
+            ..
+        } = &inst.fields
+        else {
+            return Err("unsupported BVH miss result layout");
+        };
+        let Some(Operand::Vector { reg: src, .. }) = addr.first() else {
+            return Err("missing BVH node pointer");
+        };
+        let pointer = self.i32_of(inst.read(Reg::V(*src)).ok_or("unread BVH node pointer")?)?;
+        let guard = self.guard(b, i)?;
+        let kind_mask = self.s.m.i32(6);
+        let box_kind = self.s.m.i32(4);
+        let kind = self.s.m.bin(self.cur, Bin::And, pointer, kind_mask);
+        let is_box = self.s.m.cmp(self.cur, pred::EQ, kind, box_kind);
+        let no_child = self.s.m.i32(u32::MAX);
+        for (k, miss) in [f32::INFINITY, 1.0, 0.0, 0.0].into_iter().enumerate() {
+            let triangle_miss = self.s.m.i32(miss.to_bits());
+            let result = self.s.m.select(self.cur, is_box, no_child, triangle_miss);
+            self.write(inst, Reg::V(*dst + k as u8), result, guard);
+        }
+        Ok(())
+    }
+
     fn guard(&mut self, b: usize, i: usize) -> Result<Option<V>, Why> {
         match self.x.st.guards[b][i] {
             None => Ok(None),
@@ -6114,17 +6135,6 @@ impl<'a> Lower<'a> {
             let void = self.s.t.void;
             self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
         }
-        // The structure builder's threads take turns through atomics (a tree
-        // built from its leaves up): what one wrote before its atomic is
-        // seen by the thread that comes after it. The console's program
-        // waits for its writes there, and those waits are not in the lowered
-        // code without explicit fences.
-        let ordered = (name.starts_with("buffer_atomic") || name.starts_with("global_atomic"))
-            && crate::spill::is_spilled(self.x.native)
-            && super::builder_fences();
-        if ordered {
-            self.memory_fence();
-        }
         let r = match &inst.fields {
             Fields::Sop { .. } => self.sop(inst),
             Fields::Sopp { .. } if name == "s_barrier" && self.no_barrier.contains(&b) => Ok(()),
@@ -6154,13 +6164,11 @@ impl<'a> Lower<'a> {
             Fields::Valu(_) if name.starts_with("v_interp_") => self.interp(inst, (b, i)),
             Fields::Valu(_) => self.valu(inst, b, i),
             Fields::Vintrp { .. } => self.interp(inst, (b, i)),
-            // The ray and node test. A failure is a refusal at once: an
-            // instruction without a side effect otherwise only stops the
-            // program where its results are needed, and two trace programs
-            // came out without their test that way.
+            // Mixed raster shaders keep their normal control flow. The
+            // intersection result is synthesized without reading a BVH.
             Fields::Image { .. } if name.starts_with("image_bvh") => {
                 return self
-                    .bvh(inst, b, i)
+                    .bvh_miss(inst, b, i)
                     .map_err(|why| unsupported(offset, why));
             }
             Fields::Image { .. } => self.image(inst, b, i),
@@ -6170,9 +6178,6 @@ impl<'a> Lower<'a> {
             Fields::Flat { .. } if name.starts_with("global_") => self.flat(inst, b, i),
             Fields::Flat { .. } => Err("flat memory"),
         };
-        if ordered && r.is_ok() {
-            self.memory_fence();
-        }
         match r {
             Ok(()) => Ok(()),
             Err(why) if effect => Err(unsupported(offset, why)),
@@ -6183,12 +6188,6 @@ impl<'a> Lower<'a> {
                 Ok(())
             }
         }
-    }
-
-    /// Writes to buffers made before are seen, by every group, before those made after.
-    fn memory_fence(&mut self) {
-        let (mode, void) = (self.s.m.i32(2), self.s.t.void);
-        self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
     }
 
     /// The two host waves of a console wave meet (a group barrier with a shared-memory
@@ -7035,8 +7034,7 @@ impl<'a> Lower<'a> {
             let size = *offset == 4
                 && count == 1
                 && extra.is_none()
-                && matches!(soffset, Operand::Scalar { code: NULL, .. })
-                && super::builder_bounds();
+                && matches!(soffset, Operand::Scalar { code: NULL, .. });
             let mut root = false;
             let h = match self.root_memory(src, addr, None, false) {
                 Some((h, byte)) => {
@@ -7304,8 +7302,6 @@ impl<'a> Lower<'a> {
         let (props, image) = match &ui.fields {
             _ if sized.is_some_and(|image| image) => ((2 | u, 0x409), Some(2)),
             _ if sized.is_some() => ((11 | u, 0), None),
-            // A ray-tracing structure in a buffer of the host: read raw.
-            Fields::Image { .. } if un.starts_with("image_bvh") => ((11, 0), None),
             Fields::Image { dim, .. } => {
                 let kind = match dim {
                     0 => 1,

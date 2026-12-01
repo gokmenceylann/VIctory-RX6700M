@@ -1,0 +1,73 @@
+#Requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$GameExe,
+    [string]$BcpackTables,
+    [ValidateSet('SeriesX', 'SeriesS')][string]$Console = 'SeriesX',
+    [switch]$Execute,
+    [switch]$Diagnostics
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$profile = if ($Diagnostics) { 'diag' } else { 'release' }
+$binary = Join-Path $repo "target/$profile/jaxe.exe"
+if (!(Test-Path -LiteralPath $binary -PathType Leaf)) {
+    throw "Build $binary before launching."
+}
+$game = Get-Item -LiteralPath $GameExe
+if ($game.PSIsContainer -or $game.Extension -ne '.exe') {
+    throw 'GameExe must point to the executable in your separate title copy.'
+}
+if ($Execute -and !$BcpackTables) {
+    throw 'Supply -BcpackTables for BCPack texture streaming.'
+}
+if ($BcpackTables) {
+    $tables = Get-Item -LiteralPath $BcpackTables
+    if ($tables.PSIsContainer) { throw 'BcpackTables must be a file.' }
+}
+$state = Join-Path $env:LOCALAPPDATA 'VIctory-RX6700M'
+$logs = Join-Path $state 'logs'
+New-Item -ItemType Directory -Path $logs -Force | Out-Null
+
+$start = [Diagnostics.ProcessStartInfo]::new($binary)
+$start.UseShellExecute = $false
+$start.WorkingDirectory = $state
+foreach ($name in @($start.Environment.Keys)) {
+    if ($name -match '^(JAXE|VICTORY)_') { [void]$start.Environment.Remove($name) }
+}
+$settings = @{
+    JAXE_GAME_DIR = $game.DirectoryName
+    JAXE_CACHE_DIR = Join-Path $state 'cache'
+    JAXE_DATA_DIR = Join-Path $state 'data'
+    JAXE_LOG_FILE = Join-Path $logs ('run-{0:yyyyMMdd-HHmmssfff}-{1}.log' -f [DateTime]::Now, $PID)
+    JAXE_D3D12_ADAPTER = 'RX 6700M'
+    JAXE_RESIDENCY = '1'
+    JAXE_HELPER_PRIORITY = '0'
+    JAXE_PIPELINE_WORKERS = '4'
+    JAXE_SUBMIT_FRAMES = '1'
+    JAXE_FRAMEGEN_AHEAD = '0'
+    JAXE_FIDELITYFX_FRAMEGEN = '0'
+    JAXE_STAGING_BAR = '0'
+    JAXE_SEND_BAR = '0'
+    JAXE_WINDOWS_BAR_MB = '0'
+    JAXE_AMBIENT = '0.75'
+    JAXE_AMBIENT_AIR = '1.5'
+    JAXE_AMBIENT_REFLECT = '1.0'
+}
+if ($BcpackTables) { $settings.JAXE_BCPACK_TABLES = $tables.FullName }
+if ($Diagnostics) { $settings.JAXE_D3D12_DRED = 'light' }
+foreach ($name in $settings.Keys) { $start.Environment[$name] = $settings[$name] }
+
+$start.ArgumentList.Add('run')
+$start.ArgumentList.Add($game.FullName)
+$start.ArgumentList.Add('--console')
+$start.ArgumentList.Add($(if ($Console -eq 'SeriesS') { 'series-s' } else { 'series-x' }))
+if ($Execute) { $start.ArgumentList.Add('--execute') }
+$process = [Diagnostics.Process]::Start($start)
+try {
+    $process.WaitForExit()
+    exit $process.ExitCode
+} finally {
+    $process.Dispose()
+}

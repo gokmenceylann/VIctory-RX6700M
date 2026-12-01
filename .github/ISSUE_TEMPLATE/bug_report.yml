@@ -77,8 +77,8 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs (`collect_logs.bat` output or last ~100 lines of `logs\last_run.log`)
-      description: Paste or drag-and-drop `bug_report_*.txt` / `logs\last_run.log`.
+      label: Redacted process log
+      description: Include the relevant text excerpt and any LiveKernelEvent code. Remove personal paths and account identifiers.
       render: text
     validations:
       required: false

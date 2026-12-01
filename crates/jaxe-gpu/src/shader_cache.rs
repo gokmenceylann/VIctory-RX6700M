@@ -125,8 +125,6 @@ fn build() -> [u8; BUILD_LEN] {
             "JAXE_FIRST_HALF",
             "JAXE_STRICT_JOINS",
             "JAXE_MESH_OUTPUT_STRICT",
-            "JAXE_BVH_FENCES",
-            "JAXE_BVH_BOUNDS",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

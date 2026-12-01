@@ -86,8 +86,6 @@ mod container;
 mod cube_lod_tests;
 #[cfg(all(test, windows))]
 mod diff_tests;
-#[cfg(all(test, windows))]
-mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
 mod lower;
@@ -184,23 +182,6 @@ pub fn group_sync() -> u8 {
         Some("1") => 1,
         _ => 2,
     })
-}
-
-/// Whether buffer atomics of the ray-tracing structure builder stand between
-/// two fences (`JAXE_BVH_FENCES=0`: they do not). Part of the
-/// translation: the shader cache keys on it.
-pub fn builder_fences() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_BVH_FENCES").is_none_or(|v| v != "0"))
-}
-
-/// Whether the structure builder's accesses through its root views stay near
-/// them, and a size in a structure's header that cannot be one counts as none
-/// (`JAXE_BVH_BOUNDS=0`: neither). Part of the translation: the shader
-/// cache keys on it.
-pub fn builder_bounds() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_BVH_BOUNDS").is_none_or(|v| v != "0"))
 }
 
 /// The clean-up passes that run over a translated program before it is
@@ -500,6 +481,16 @@ pub fn host_form(c: &Container, native: &mut NativeProgram) -> bool {
         && water_tile_slots::rewrite(native)
 }
 
+fn refuse_bvh_builder(native: &NativeProgram) -> Result<(), ShaderError> {
+    if crate::spill::is_spilled(native) {
+        return Err(ShaderError::Unsupported {
+            offset: 0,
+            what: "BVH builder disabled in this build",
+        });
+    }
+    Ok(())
+}
+
 fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
@@ -520,6 +511,7 @@ fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
         })?;
     // The water light's tile lists on a host of 32-lane waves: a slot a lane
     // ([`water_tile_slots`]), so no tile is lost between the two host waves of a group.
+    refuse_bvh_builder(&native)?;
     host_form(&c, &mut native);
     let p = crate::spill::build(&native)?;
     let st = structure::structure(&p);
@@ -927,6 +919,7 @@ fn emit_program_pruned(
     res: &resource::Resources,
     keep: Option<&lower::KeptOutputs>,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
+    refuse_bvh_builder(native)?;
     let sig = |fourcc| -> Result<Vec<container::SigElement>, ShaderError> {
         match c.part(fourcc) {
             Some(part) => signature(part.data),

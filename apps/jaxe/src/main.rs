@@ -6,8 +6,6 @@
 mod agility;
 mod census;
 mod inspect;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod replay;
 mod run;
 mod shader;
 mod translate;
@@ -166,10 +164,6 @@ enum Command {
         #[arg(last = true)]
         title_args: Vec<String>,
     },
-    /// Run a captured frame's GPU work again (diagnostics builds; see
-    /// docs/replay.md).
-    #[cfg(all(windows, feature = "diagnostics"))]
-    Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
 }
@@ -193,24 +187,7 @@ fn parse_jobs(value: &str) -> Result<usize, &'static str> {
         .map_err(|_| "expected a worker count of 1 or more")
 }
 
-/// Settings from older releases (the previous prefix) still apply: each one the
-/// environment has is copied to its `JAXE_` name unless that is set too, before anything reads them.
-fn adopt_legacy_settings() {
-    const LEGACY: &str = concat!("VIC", "TORY_");
-    let old: Vec<_> = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.to_str()?.strip_prefix(LEGACY)?.to_owned(), v)))
-        .collect();
-    for (rest, value) in old {
-        let name = format!("JAXE_{rest}");
-        if std::env::var_os(&name).is_none() {
-            // SAFETY: at the very start of `main`, before any other thread exists.
-            unsafe { std::env::set_var(name, value) };
-        }
-    }
-}
-
 fn main() -> Result<()> {
-    adopt_legacy_settings();
     jaxe_core::logging::init("info");
     // The audio recorder `run` starts for `JAXE_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
@@ -271,9 +248,7 @@ fn main() -> Result<()> {
             jaxe_hle::runtime::set_title_args(title_args);
             run::run(&exe, unimplemented, strict, execute, console)
         }
-        #[cfg(all(windows, feature = "diagnostics"))]
-        Command::Replay(options) => replay::run(options),
-        Command::Config => show_config(),
+            Command::Config => show_config(),
     }
 }
 

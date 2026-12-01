@@ -33,7 +33,7 @@ through `JAXE_BCPACK_TABLES`.
 
 Outside the repository, configured in `jaxe.toml`: `game_dir` (the
 user's dump), `test_titles`, and `cache_dir` for everything derived
-(default `%LOCALAPPDATA%\jaxe\cache`).
+(default `%LOCALAPPDATA%\VIctory-RX6700M\cache`).
 
 ## Enforcement
 

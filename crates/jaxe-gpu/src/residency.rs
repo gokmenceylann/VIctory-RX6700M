@@ -244,9 +244,16 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
     }
 }
 
-// ---------------------------------------------------------------------------
-// Dynamic DXGI Auto-VRAM Policy (8 / 12 / 16 / 24+ GB adapters)
-// ---------------------------------------------------------------------------
+/// Leave a share of the current WDDM local budget for required textures and
+/// render targets while limiting the optional bindless sweep. DXGI usage can
+/// lag actual placements, so the existing allocation guards still apply.
+pub(crate) fn rx6700m_prefetch_bytes(memory: Option<[u64; 4]>) -> u64 {
+    match memory {
+        Some([budget, used, ..]) if budget != 0 => (budget - budget / 16).saturating_sub(used),
+        _ => 16 * MIB,
+    }
+}
+
 
 /// Hardware VRAM class detected from DXGI (`DedicatedVideoMemory` and live
 /// `DXGI_QUERY_VIDEO_MEMORY_INFO.Budget`), or forced via `JAXE_VRAM_MODE`.
@@ -642,6 +649,16 @@ mod tests {
         assert!(next_pressure(true, 6 * GIB, 5 * GIB));
         assert!(!next_pressure(true, 5 * GIB, 6 * GIB));
         assert!(!next_pressure(false, 4 * GIB, 5 * GIB));
+    }
+
+    #[test]
+    fn rx6700m_prefetch_respects_live_budget_and_missing_samples() {
+        assert_eq!(rx6700m_prefetch_bytes(Some([8 * GIB, 7 * GIB, 0, 0])), 512 * MIB);
+        assert_eq!(rx6700m_prefetch_bytes(Some([7 * GIB, 7 * GIB, 0, 0])), 0);
+        assert_eq!(rx6700m_prefetch_bytes(Some([7 * GIB, 8 * GIB, 0, 0])), 0);
+        assert_eq!(rx6700m_prefetch_bytes(Some([8 * GIB, 6 * GIB, 0, 0])), 1536 * MIB);
+        assert_eq!(rx6700m_prefetch_bytes(Some([0, 0, 0, 0])), 16 * MIB);
+        assert_eq!(rx6700m_prefetch_bytes(None), 16 * MIB);
     }
 
     #[test]
