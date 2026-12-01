@@ -27,15 +27,16 @@ cargo build --profile diag --locked -p jaxe --features diagnostics
 
 ## Kurulum ve çalıştırma
 
-Ayrı bir klasördeki, kullanmaya yetkili olduğunuz Xbox Series başlık kopyasının EXE yolunu belirtin. BCPack dokular için kullanmaya yetkili olduğunuz uyumlu format tablosu gerekir. Tablo dosyasını deponun dışında tutun. İlk çağrı yürütülebilir dosyayı hazırlar, eşler ve import’ları bağlar. Oyun kodu ancak `-Execute` ile başlatılır.
+Ayrı bir klasördeki, kullanmaya yetkili olduğunuz Xbox Series başlık kopyasının EXE yolunu belirtin. BCPack tablosu isteğe bağlıdır. Tablo seçmeden oyunu açabilirsiniz. BCPack sıkıştırmalı dokular için uyumlu tablo gerekir ve tablo deponun dışında tutulmalıdır. İlk çağrı yürütülebilir dosyayı hazırlar, eşler ve import’ları bağlar. Oyun kodu ancak `-Execute` ile başlatılır.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\run-rx6700m.ps1 -GameExe 'D:\RX6700M-title-copy\Game.exe'
+pwsh -NoProfile -File .\scripts\run-rx6700m.ps1 -GameExe 'D:\RX6700M-title-copy\Game.exe' -PrepareShaders -Execute
 pwsh -NoProfile -File .\scripts\run-rx6700m.ps1 -GameExe 'D:\RX6700M-title-copy\Game.exe' -BcpackTables 'D:\RX6700M-data\tables.bin' -PrepareShaders -Execute
 ```
 
 Grafik dosya seçiciyi `pwsh -STA -NoProfile -File .\scripts\test-picker.ps1`
-ile açın. Seçici geçerli tabloyu doğruladıktan sonra önce shader çeviri
+ile açın. Seçici varsa tabloyu doğrular ve önce shader çeviri
 önbelleğini hazırlar. BCPack tablosu olmadan yalnızca EXE dosyasını seçip **Shader hazırla** düğmesini kullanabilirsiniz. Komut satırında `-PrepareShaders` tek başına yalnızca
 önbelleği hazırlar. İlk tarama uzun sürebilir.
 

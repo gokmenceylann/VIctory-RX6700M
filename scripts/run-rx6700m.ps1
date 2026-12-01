@@ -20,9 +20,6 @@ $game = Get-Item -LiteralPath $GameExe
 if ($game.PSIsContainer -or $game.Extension -ne '.exe') {
     throw 'GameExe must point to the executable in your separate title copy.'
 }
-if ($Execute -and !$BcpackTables) {
-    throw 'Supply -BcpackTables for BCPack texture streaming.'
-}
 if ($BcpackTables) {
     $tables = Get-Item -LiteralPath $BcpackTables
     if ($tables.PSIsContainer) { throw 'BcpackTables must be a file.' }
@@ -88,4 +85,7 @@ if ($PrepareShaders) {
 $consoleName = if ($Console -eq 'SeriesS') { 'series-s' } else { 'series-x' }
 $runArgs = @('run', $game.FullName, '--console', $consoleName)
 if ($Execute) { $runArgs += '--execute' }
+if ($Execute -and !$BcpackTables) {
+    Write-Warning 'BCPack tablosu seçilmedi. Oyun açılacak, BCPack sıkıştırmalı dokular yüklenemeyebilir.'
+}
 exit (Invoke-Jaxe $runArgs)

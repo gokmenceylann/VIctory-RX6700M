@@ -26,7 +26,7 @@ function Add-Label([string]$caption, [int]$x, [int]$y, [int]$width) {
 
 $null = Add-Label 'Test için ayrı oyun kopyasındaki dosyaları seç.' 18 14 660
 $null = Add-Label 'Xbox Series oyun dosyası (.exe)' 18 45 660
-$null = Add-Label 'Uyumlu BCPack tablosu (.bin)' 18 112 660
+$null = Add-Label 'BCPack tablosu (.bin, isteğe bağlı)' 18 112 660
 
 function Add-Picker([int]$y, [string]$filter, [string]$title) {
     $inputBox = [Windows.Forms.TextBox]::new()
@@ -57,7 +57,7 @@ function Add-Picker([int]$y, [string]$filter, [string]$title) {
 }
 $game = Add-Picker 72 'Xbox Series oyunu (*.exe)|*.exe' 'Ayrı oyun kopyasındaki EXE dosyasını seç'
 $tables = Add-Picker 138 'BCPack tablo dosyası (*.bin)|*.bin' 'Uyumlu BCPack tablosunu seç'
-$status = Add-Label 'Shader hazırlığı için yalnızca oyun EXE dosyası gerekir.' 18 224 665
+$status = Add-Label 'Testi başlatmak için oyun EXE dosyasını seç.' 18 224 665
 $status.AutoEllipsis = $true
 $start = [Windows.Forms.Button]::new()
 $start.Text = 'Testi başlat'
@@ -79,7 +79,7 @@ $form.Controls.Add($viewLogs)
 $running = @{ Process = $null; Output = $null; Errors = $null; ShaderOnly = $false }
 $onSelection = {
     $prepare.Enabled = !$running.Process -and [bool]$game.Text
-    $start.Enabled = $prepare.Enabled -and [bool]$tables.Text
+    $start.Enabled = $prepare.Enabled
 }
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 700
@@ -121,7 +121,7 @@ $launch = {
             throw 'Oyun EXE dosyasını kaynak deposundan ayrı bir klasörden seç.'
         }
         $argsText = '-NoProfile -File "{0}" -GameExe "{1}" -PrepareShaders' -f $launcher, $gameFile.FullName
-        if (!$shaderOnly) {
+        if (!$shaderOnly -and $tables.Text) {
             $tableFile = Get-Item -LiteralPath $tables.Text
             if ($tableFile.PSIsContainer -or $tableFile.Extension -ne '.bin') {
                 throw 'Uyumlu BCPack BIN dosyasını seç.'
@@ -129,8 +129,9 @@ $launch = {
             if ($tableFile.Length -ne 77982) {
                 throw "BCPack tablosu 77.982 bayt olmalı. Seçilen: $($tableFile.Length) bayt."
             }
-            $argsText += ' -BcpackTables "{0}" -Execute' -f $tableFile.FullName
+            $argsText += ' -BcpackTables "{0}"' -f $tableFile.FullName
         }
+        if (!$shaderOnly) { $argsText += ' -Execute' }
         $runFolder = Join-Path $env:LOCALAPPDATA ('VIctory-RX6700M/test-picker-logs/' + [DateTime]::Now.ToString('yyyyMMdd-HHmmssfff'))
         New-Item -ItemType Directory -Path $runFolder -Force | Out-Null
         $running.Output = Join-Path $runFolder 'launcher.log'
@@ -142,7 +143,7 @@ $launch = {
         $status.Text = if ($shaderOnly) {
             'Shader önbelleği hazırlanıyor.'
         } else {
-            'Önce shader önbelleği hazırlanıyor. Sonra oyun açılacak.'
+            if ($tables.Text) { 'Önce shader önbelleği hazırlanıyor. Sonra oyun açılacak.' } else { 'Shader hazırlanıyor. Oyun tablosuz açılacak; bazı dokular yüklenemeyebilir.' }
         }
         $timer.Start()
     } catch {
