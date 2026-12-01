@@ -2,7 +2,19 @@
 
 ## Derleme ve sentetik test
 
-Windows doğrulaması Asset Policy kontrolünü, workspace’in bütün hedef ve özelliklerini derleme kontrolünden geçirmeyi, release derlemesini ve donanım yükü oluşturmayan sentetik testleri kapsar. Kullanılan komutlar [CI iş akışında](../.github/workflows/ci.yml) bulunur. Tam GPU replay, shader’ın fiziksel kartta yürütüldüğü testler ve donanım stres testleri bu doğrulama akışının dışındadır.
+| Kontrol | Yerel sonuç |
+|---|---|
+| Windows workspace, tüm hedefler ve tüm özellikler | Derleme kontrolü geçti |
+| Windows x64 release, Rust 1.98.1 | Derleme geçti |
+| Core, formats, game, PE, pipeline ve asset policy | 122 geçti, 5 atlandı |
+| Residency ve ekran uzayı ışık işlevleri | 10 geçti |
+| Sentetik komut kuyruğu/fence ve bellek kopyalama | 6 geçti |
+| DirectStorage, zlib ve sentetik BCPack | 18 geçti, 1 benchmark atlandı |
+| Başlatıcı ve izole bağlama | Sentetik EXE eşlendi, ayrı log oluştu, yürütüm için eksik BCPack girdisi yakalandı |
+
+Yerel doğrulama Rust 1.98.1, clang-cl ve Windows SDK ile yapıldı. Aynı kaynak
+için MSVC komutları [CI iş akışında](../.github/workflows/ci.yml) yer alır.
+Tam GPU replay, shader çalıştırma/stres testleri ve oyun yürütümü yapılmadı.
 
 ## Ray tracing
 

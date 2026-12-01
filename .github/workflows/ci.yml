@@ -21,4 +21,6 @@ jobs:
       - run: cargo test --locked -p jaxe-core -p jaxe-formats -p jaxe-game -p jaxe-pe -p jaxe-pipeline -p xtask
       - run: cargo test --locked -p jaxe-gpu --lib residency::tests
       - run: cargo test --locked -p jaxe-gpu --lib ambient::tests
+      - run: cargo test --locked -p jaxe-gpu --lib queue::behind::tests
+      - run: cargo test --locked -p jaxe-gpu --lib memory::tests
       - run: cargo test --locked -p jaxe-hle --lib modules::dstorage::tests

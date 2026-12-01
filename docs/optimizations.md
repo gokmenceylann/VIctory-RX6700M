@@ -22,3 +22,22 @@ Kaynak işaretçileri, 2 Aralık 2026. Entegre edilen GPL uyumlu değişiklikler
 5800H profili dört pipeline worker ve tek GPU uçuşu ile başlar. Normal yardımcı izlek önceliği ve tek uçuş, iş hazırlama ve kaynak kullanımını sınırlamak için seçildi. Maliyet yük altında daha az CPU–GPU örtüşmesi olabilir. Başlatıcıya ikinci bir preset eklenmedi. Deneysel jaxe ayarları ancak elle seçilen ayrı süreçlerde kullanılmalıdır.
 
 [Microsoft fence tabanlı kaynak yönetimi](https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management) upload ve readback havuzları için referanstır. Bir sonraki aday, queue fence’leriyle ilişkilendirilmiş sahiplik izleriyle upload/readback ve descriptor geri kazanımını ölçmektir. [Microsoft DirectStorage](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/console/storage/directstorage/directstorage-overview) yeni bir bağımlılık olarak eklenmedi. Mevcut zlib ve BCPack isteklerinin tamamlama ve hata bildirim sırası korundu.
+
+## Kaynak yaşam döngüsü ve önbellek
+
+Mevcut upload/readback blokları ve GPU’nun gördüğü descriptor’lar fence
+sonrası emekliye ayrılır. Tahsis sınırı tek başına yaşam döngüsünü değiştirmez.
+Yeni bir heap veya barrier stratejisi seçmeden önce GPU zaman çizelgesi ve
+descriptor yeniden kullanımını ölçmek gerekir.
+[Microsoft D3D12 kaynak bağlama](https://learn.microsoft.com/en-us/windows/win32/direct3d12/resource-binding-flow-of-control)
+
+Shader cache, çevirici sürümü ve ayarlarıyla anahtarlanır. D3D12 pipeline
+kütüphanesinin sürücü/adapter uyumluluğu mevcut akışta korunur. Bu fork için
+ayrı cache dizini kullanılır ve BVH miss değişikliği çevirici sürümünü artırır.
+[Microsoft D3D12 pipeline library](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device1-createpipelinelibrary)
+
+İzlek önceliği değişikliklerini iş yükünü temsil eden ETW zaman çizelgesiyle
+karşılaştırın. Başlatıcı işletim sistemi zamanlayıcısının normal yardımcı izlek
+önceliğini kullanır ve süreç sınıfını veya çekirdek yakınlığını ayarlamaz.
+[Microsoft scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+[Microsoft priority inversion](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-inversion)
