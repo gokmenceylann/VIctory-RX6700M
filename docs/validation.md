@@ -22,7 +22,7 @@ Doğrudan ve dolaylı dispatch yollarında BVH oluşturucu çalışmadan geri d�
 
 ## Donanım ve FPS
 
-Yerel Windows 11 Pro 26200 sistemi RX 6700M ve Ryzen 7 5800H olarak doğrulandı. Bağımsız DXGI sorgusu tek bir ölçümde 9,96 GiB adanmış kapasite ve 9,21 GiB süreç bütçesi raporladı. Sorgu sürecinin GPU kullanımı sıfırdı. Oyun çalıştırılmadı. Oyun içi FPS, VRAM kullanımı, doku doğruluğu ve yeniden başlama sıklığı ölçülmedi.
+Yerel Windows 11 Pro 26200 sistemi RX 6700M ve Ryzen 7 5800H olarak doğrulandı. Bağımsız DXGI sorgusu tek bir ölçümde 9,96 GiB adanmış kapasite ve 9,21 GiB süreç bütçesi raporladı. Sorgu sürecinin GPU kullanımı sıfırdı. Yayın öncesi sentetik doğrulama sırasında oyun çalıştırılmadı. Yayın sonrası koşu ve görülen sorunlar [ilk oyun testi](first-playtest.md) kaydında.
 
 ## Ölçüm yöntemi
 

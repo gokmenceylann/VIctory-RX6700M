@@ -1,0 +1,139 @@
+#Requires -Version 7.0
+param()
+$PwshPath = (Get-Process -Id $PID).Path
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+
+$repo = Split-Path -Parent $PSScriptRoot
+$launcher = Join-Path $repo 'scripts/run-rx6700m.ps1'
+$form = [Windows.Forms.Form]::new()
+$form.Text = 'VIctory RX 6700M | Oyun testi'
+$form.StartPosition = 'CenterScreen'
+$form.ClientSize = [Drawing.Size]::new(700, 260)
+$form.FormBorderStyle = 'FixedDialog'
+$form.MaximizeBox = $false
+$form.AutoScaleMode = 'Dpi'
+$form.Font = [Drawing.Font]::new('Segoe UI', 10)
+
+function Add-Label([string]$caption, [int]$x, [int]$y, [int]$width) {
+    $label = [Windows.Forms.Label]::new()
+    $label.Text = $caption
+    $label.SetBounds($x, $y, $width, 25)
+    $form.Controls.Add($label)
+    return $label
+}
+
+$null = Add-Label 'Test için ayrı oyun kopyasındaki dosyaları seç.' 18 14 660
+$null = Add-Label 'Xbox Series oyun dosyası (.exe)' 18 45 660
+$null = Add-Label 'Uyumlu BCPack tablosu (.bin)' 18 112 660
+
+function Add-Picker([int]$y, [string]$filter, [string]$title) {
+    $inputBox = [Windows.Forms.TextBox]::new()
+    $inputBox.SetBounds(18, $y, 555, 28)
+    $inputBox.ReadOnly = $true
+    $inputBox.TabStop = $false
+    $form.Controls.Add($inputBox)
+    $button = [Windows.Forms.Button]::new()
+    $button.Text = 'Dosya seç…'
+    $button.SetBounds(584, $y - 2, 97, 30)
+    $button.Tag = @{ Input = $inputBox; Filter = $filter; Title = $title }
+    $button.Add_Click({
+        param($sender, $eventArgs)
+        $data = $sender.Tag
+        $dialog = [Windows.Forms.OpenFileDialog]::new()
+        try {
+            $dialog.Title = $data.Title
+            $dialog.Filter = $data.Filter
+            $dialog.CheckFileExists = $true
+            $dialog.RestoreDirectory = $true
+            if ($dialog.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
+                $data.Input.Text = $dialog.FileName
+            }
+        } finally { $dialog.Dispose() }
+    })
+    $form.Controls.Add($button)
+    return $inputBox
+}
+$game = Add-Picker 72 'Xbox Series oyunu (*.exe)|*.exe' 'Ayrı oyun kopyasındaki EXE dosyasını seç'
+$tables = Add-Picker 138 'BCPack tablo dosyası (*.bin)|*.bin' 'Uyumlu BCPack tablosunu seç'
+$status = Add-Label 'Her iki dosyayı seçince test başlatılabilir.' 18 224 665
+$status.AutoEllipsis = $true
+$start = [Windows.Forms.Button]::new()
+$start.Text = 'Testi başlat'
+$start.SetBounds(428, 181, 120, 34)
+$start.Enabled = $false
+$form.Controls.Add($start)
+$form.AcceptButton = $start
+$viewLogs = [Windows.Forms.Button]::new()
+$viewLogs.Text = 'Günlüğü aç'
+$viewLogs.SetBounds(560, 181, 121, 34)
+$viewLogs.Enabled = $false
+$form.Controls.Add($viewLogs)
+
+$running = @{ Process = $null; Output = $null; Errors = $null }
+$timer = [Windows.Forms.Timer]::new()
+$timer.Interval = 700
+$timer.Add_Tick({
+    if (!$running.Process -or !$running.Process.HasExited) { return }
+    $timer.Stop()
+    $code = $running.Process.ExitCode
+    $running.Process.Dispose()
+    $running.Process = $null
+    $start.Enabled = $true
+    $status.Text = if ($code -eq 0) {
+        'Test oturumu kapandı.'
+    } else {
+        "İşlem $code koduyla durdu. Ayrıntılar için günlüğü aç."
+    }
+})
+$onSelection = {
+    $start.Enabled = !$running.Process -and [bool]$game.Text -and [bool]$tables.Text
+}
+$game.Add_TextChanged($onSelection)
+$tables.Add_TextChanged($onSelection)
+$viewLogs.Add_Click({
+    if ($running.Output -and (Test-Path -LiteralPath $running.Output)) {
+        $path = if ((Get-Item -LiteralPath $running.Errors -ErrorAction SilentlyContinue).Length -gt 0) {
+            $running.Errors
+        } else {
+            $running.Output
+        }
+        Start-Process -FilePath 'notepad.exe' -ArgumentList ('"{0}"' -f $path)
+    }
+})
+$start.Add_Click({
+    try {
+        $gameFile = Get-Item -LiteralPath $game.Text
+        $tableFile = Get-Item -LiteralPath $tables.Text
+        if ($gameFile.PSIsContainer -or $gameFile.Extension -ne '.exe' -or
+            $tableFile.PSIsContainer -or $tableFile.Extension -ne '.bin') {
+            throw 'Bir EXE dosyası ve bir BIN dosyası seç.'
+        }
+        if ($tableFile.Length -ne 77982) {
+            throw "BCPack tablosu 77.982 bayt olmalı. Seçilen: $($tableFile.Length) bayt."
+        }
+        if (Test-Path -LiteralPath (Join-Path $gameFile.DirectoryName '.jaxe-root')) {
+            throw 'Oyun EXE dosyasını kaynak deposundan ayrı bir klasörden seç.'
+        }
+        $runFolder = Join-Path $env:LOCALAPPDATA ('VIctory-RX6700M/test-picker-logs/' + [DateTime]::Now.ToString('yyyyMMdd-HHmmssfff'))
+        New-Item -ItemType Directory -Path $runFolder -Force | Out-Null
+        $running.Output = Join-Path $runFolder 'launcher.log'
+        $running.Errors = Join-Path $runFolder 'errors.log'
+        $argsText = '-NoProfile -File "{0}" -GameExe "{1}" -BcpackTables "{2}" -PrepareShaders -Execute' -f $launcher, $gameFile.FullName, $tableFile.FullName
+        $running.Process = Start-Process -FilePath $PwshPath -ArgumentList $argsText -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $running.Output -RedirectStandardError $running.Errors -PassThru
+        $start.Enabled = $false
+        $viewLogs.Enabled = $true
+        $status.Text = 'Önce shader önbelleği hazırlanıyor. Sonra oyun açılacak.'
+        $timer.Start()
+    } catch {
+        $status.Text = $_.Exception.Message
+    }
+})
+
+$form.Add_Shown({
+    $form.Activate()
+})
+$null = $form.ShowDialog()
+$timer.Dispose()
+$form.Dispose()

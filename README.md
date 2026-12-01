@@ -1,6 +1,6 @@
 # VIctory-RX6700M
 
-Windows 11 için Xbox Series uyumluluk katmanı. Hedef yapı AMD Radeon RX 6700M (RDNA2, 10 GB fiziksel VRAM), AMD Ryzen 7 5800H (Zen 3, 8 çekirdek ve 16 izlek) ve 32 GB DDR4-3200. İlk önizleme GTA VI Xbox Series dosyalarının kullanıcıya ait ayrı bir kopyasıyla denenmek üzere hazırlanmıştır. Oyun içi uyumluluk, sahne bütünlüğü ve kararlılık henüz ölçülmedi.
+Windows 11 için Xbox Series uyumluluk katmanı. Hedef yapı AMD Radeon RX 6700M (RDNA2, 10 GB fiziksel VRAM), AMD Ryzen 7 5800H (Zen 3, 8 çekirdek ve 16 izlek) ve 32 GB DDR4-3200. İlk önizleme GTA VI Xbox Series dosyalarının kullanıcıya ait ayrı bir kopyasıyla denenmek üzere hazırlanmıştır. Doku bütünlüğü ve kararlılık doğrulaması bekliyor.
 
 ## Bu sürüm
 
@@ -31,14 +31,19 @@ Ayrı bir klasördeki, kullanmaya yetkili olduğunuz Xbox Series başlık kopyas
 
 ```powershell
 pwsh -NoProfile -File .\scripts\run-rx6700m.ps1 -GameExe 'D:\RX6700M-title-copy\Game.exe'
-pwsh -NoProfile -File .\scripts\run-rx6700m.ps1 -GameExe 'D:\RX6700M-title-copy\Game.exe' -BcpackTables 'D:\RX6700M-data\tables.bin' -Execute
+pwsh -NoProfile -File .\scripts\run-rx6700m.ps1 -GameExe 'D:\RX6700M-title-copy\Game.exe' -BcpackTables 'D:\RX6700M-data\tables.bin' -PrepareShaders -Execute
 ```
+
+Grafik dosya seçiciyi `pwsh -STA -NoProfile -File .\scripts\test-picker.ps1`
+ile açın. Seçici geçerli tabloyu doğruladıktan sonra önce shader çeviri
+önbelleğini hazırlar. Komut satırında `-PrepareShaders` tek başına yalnızca
+önbelleği hazırlar. İlk tarama uzun sürebilir.
 
 Series S kopyası için `-Console SeriesS` ekleyin. `-Diagnostics` tanılama derlemesini seçer ve DRED light ile log yazar. Başlatıcının verileri `%LOCALAPPDATA%\VIctory-RX6700M\{cache,data,logs}` altında tutulur. Bağlama aşaması da türetilmiş önbellek yazabilir. Başlatıcı alt süreç için kendi değişkenlerini ayarlar ve Windows ayarlarını değiştirmez.
 
 ## Bilinen durum ve sorun bildirimi
 
-BCPack dosyası eklendiğinde biçim ve boyut doğrulanır. Ayrı bir dosya sağlanamazsa BCPack sıkıştırmalı dokular çalışmaz. Hibrit grafik sisteminde çalışma günlüğündeki adaptör adını doğrulayın. Sürücü reseti, dokuların geç gelmesi, FPS ve kare süreleri için henüz oyun içi sonuç yoktur. Ölçüm ve log paylaşımı için [doğrulama kaydına](docs/validation.md) bakın.
+Başlatıcı BCPack dosyasının boyutunu önceden kontrol eder. Çalışma zamanı tabloyu ayrıştırır. Ayrı bir dosya sağlanamazsa BCPack sıkıştırmalı dokular çalışmaz. Hibrit grafik sisteminde çalışma günlüğündeki adaptör adını doğrulayın. İlk koşuda tablo boyutu uyuşmazlığı ve Windows commit baskısı gözlendi. Geçerli tabloyla karşılaştırmalı ölçüm bekliyor. [İlk oyun testi](docs/first-playtest.md) Ölçüm ve log paylaşımı için [doğrulama kaydına](docs/validation.md) bakın.
 
 ## Kaynak ve lisans
 

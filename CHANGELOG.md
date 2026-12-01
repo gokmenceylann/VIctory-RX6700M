@@ -1,5 +1,10 @@
 # Değişiklik geçmişi
 
+## Geliştirme dalı
+
+- Grafik dosya seçici ve açılış öncesi shader önbelleği hazırlığı.
+- Oyun açılmadan BCPack tablo boyutu kontrolü ve [ilk oyun testi kaydı](docs/first-playtest.md).
+
 ## 0.1.0-preview.1 — 2 Aralık 2026
 
 - RX 6700M için süreç bazında WDDM yerel bütçesini kullanan doku ön yükleme sınırı.
